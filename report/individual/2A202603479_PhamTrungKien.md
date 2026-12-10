@@ -54,17 +54,26 @@ Số lấy từ `results/runs.csv` (cột `note`, `requests`, `server_calls`, `r
 | `fault=0.2` | `dd3743e8bc82` | 420 | 514 | 94 | 2 | 0 |
 
 Ba lần chạy dùng cùng `workflow_sha`, mỗi lần khởi động lại `day24 mock-server --fault-rate F`.
-Lần chạy chấm điểm là dòng `final` (server không lỗi, cùng `workflow_sha`): 425 request, 425
-`server_calls`, 0 retry, 0 failure, 0 fallback.
+Lượt `final` ban đầu dùng cùng mã băm với ba thí nghiệm. Sau rà soát, `workflow.py` chỉ
+được sửa xuống dòng để hết lỗi lint; cấu trúc AST trước và sau giống nhau, không đổi logic.
+Tôi chạy lại `final` với server mới, `fault-rate=0`, lúc `2026-12-10T05:28:53Z`,
+`workflow_sha` `96191ae2998a`: 100 case, 425 request, 425 `server_calls`,
+0 retry, 0 failure, 0 fallback. Đây là dòng cuối trong `results/runs.csv` và là lượt
+được đóng gói để chấm. Cả 100 output giữ nguyên nội dung nghiệp vụ so với lượt `final`
+ban đầu; evidence trong mục 3 được cập nhật theo lượt mới. Các dòng thí nghiệm cũ được giữ lại.
 
 Giải thích bằng số (nêu metric và điều kiện cho mọi so sánh):
 
-- **Retry che được lỗi tới mức `fault` nào?** Ở `fault=0.05`, retry che hết: 25 lời gọi lỗi, cả 25
-  thành công ở lần thử sau, `failures` = 0, 0 case hạ cấp. Ở `fault=0.2`, số lời gọi lỗi là
-  94 + 2 = 96 trên 514 `server_calls` (18,7 %, gần đúng 20 %). Retry che được 94/96 = 97,9 % số lời
-  gọi lỗi, còn 2 request lỗi cả 3 lần (`failures` = 2). Tỉ lệ request hỏng đo được là 2/420 =
-  0,48 %, cùng bậc với lý thuyết F³ = 0,8 %. Hạ cấp **bắt đầu xuất hiện ở `fault=0.2`**: kỳ vọng số
-  request hỏng là 425 × F³, bằng 0,05 ở `F=0.05` và 3,4 ở `F=0.2`.
+- **Retry che được lỗi tới mức `fault` nào?** Ở `fault=0.05`, có 25 retry và 0 request thất bại:
+  cả 425/425 request thành công (100 %), 0 case hạ cấp. Số retry không cho biết có bao nhiêu
+  request cần thử lại, vì một request có thể dùng tới 2 retry. Ở `fault=0.2`, có 94 retry và
+  2 request lỗi cả 3 lần (`failures` = 2); 418/420 request thành công (99,52 %). Không có cache hit,
+  nên trong 514 `server_calls` có 418 lần thành công và 96 lần lỗi (18,68 %). Hai request hết
+  lượt thử chiếm 6 lần lỗi; 90 lần lỗi còn lại thuộc các request cuối cùng thành công. Nếu đo
+  theo số lần gọi lỗi nằm trong request được phục hồi thì tỉ lệ là 90/96 = 93,75 %, không phải
+  lấy số retry chia cho số lần lỗi. Tỉ lệ request hỏng đo được là 2/420 = 0,48 %, cùng bậc với
+  lý thuyết F³ = 0,8 %. Trong ba điều kiện đã đo, hạ cấp **bắt đầu xuất hiện ở `fault=0.2`**:
+  kỳ vọng số request hỏng là 425 × F³, bằng 0,05 ở `F=0.05` và 3,4 ở `F=0.2`.
 - **Vì sao `server_calls` lớn hơn `requests` khi có lỗi, và lớn hơn bao nhiêu?** `requests` đếm lời
   gọi logic của agent; `server_calls` đếm từng lần thử gửi tới server, kể cả lần thử lại sau
   `503`. Không có cache hit nên `server_calls − requests = retries`: ở `fault=0.05` là
@@ -107,7 +116,8 @@ Một kịch bản naive crash hoặc gọi trùng, và cơ chế nào trong `re
   503 service unavailable`). Resilient dùng 4 call và 2 retry rồi trả OK. Cơ chế sửa:
   `classify()` thấy marker `503`/`unavailable` trong `TRANSIENT_MARKERS` nên xếp lỗi là
   `ErrorKind.TRANSIENT`; `_call_with_retry` thử lại tối đa `RetryPolicy.max_attempts = 3` lần với
-  backoff mũ + jitter (`RetryPolicy.delay`). Đây chính là cơ chế đã che 94 lỗi ở `fault=0.2`.
+  backoff mũ + jitter (`RetryPolicy.delay`). Ở thí nghiệm `fault=0.2`, cùng cơ chế này thực hiện
+  94 retry; kết quả là 418/420 request thành công, còn 2 request hết lượt thử và case bị hạ cấp.
 - **`duplicate_calls` (gọi trùng)**: naive gửi 5 lời gọi tới server; resilient chỉ gửi 2, 3 lời
   gọi trùng được gộp (`dedup` = 3). Cơ chế sửa: `idempotency_key(case_id, tool, args)` cho cùng
   một request logic; kết quả đã có được trả từ `_results` (cache hit), lời gọi đang chạy được dùng
@@ -125,10 +135,10 @@ Ref lấy từ lần chạy `final`.
 happened?" Input không có `customer_id`.
 
 - Coordinator: intent `GENERIC_PAYMENT` (khớp "paid"), giao `LOOKUP_ORDER` cho order-agent.
-- order-agent gọi `get_order` → `found=false`, ref `ev_MOCK_VM3UKFrdXmUnDB14mrAiQ2b9EcDnicWw`,
+- order-agent gọi `get_order` → `found=false`, ref `ev_MOCK_7jc93qj6p34H7vBpfgIFTmSi-1uIyeFV`,
   `handoff ORDER_NOT_FOUND`. Vì khách nói đã trả tiền, coordinator giao `CHECK_PAYMENTS`.
 - payment-agent gọi `get_payments` → `found=false` (warning "entity not found in source system"),
-  ref `ev_MOCK_HiL1ADcXf_8_dhawvNT-DeT_YlVUpma0`, `handoff PAYMENTS_NOT_FOUND`.
+  ref `ev_MOCK_lwg2cdyAuTfcXxcWrqiNRKh7-TdHL_Mh`, `handoff PAYMENTS_NOT_FOUND`.
 - Kết luận: `insufficient_evidence`, `needs_investigation`, confidence 0,3, hoàn 0 BRL, cause
   `ORDER_NOT_FOUND`, bên chịu trách nhiệm `unknown`, action `REQUEST_ORDER_DETAILS`,
   `ESCALATE_TO_MANUAL_REVIEW`. Verifier PASS.
@@ -143,17 +153,17 @@ happened?" Input không có `customer_id`.
 **`L3A_MOCK_022`**: "Order e6b23db78d4473c921fb9315e04b5c0f arrived 11 days late. I want
 compensation."
 
-- order-agent: `get_order` (`ev_MOCK_FJswrtpgM31f_usGjcozxJwAH87Prz-G`) và `get_order_items`
-  (`ev_MOCK_3JSp9tL8fKoaYv2ychf90TiVc9TIv9Yy`). Đơn có 2 item của 2 seller, tổng phí ship
+- order-agent: `get_order` (`ev_MOCK_wPMW7EfAi6qHXMUbt-D5EHW7S0-bycNQ`) và `get_order_items`
+  (`ev_MOCK_FAg8-mN-7Z8zpDcEzvhfjRwsdaVA1jcn`). Đơn có 2 item của 2 seller, tổng phí ship
   32,65 BRL, `shipping_limit_date` muộn nhất là 2017-04-26 21:01:54.
-- shipment-agent: `get_shipment` (`ev_MOCK_0KeFsrZXXwZ26Cx47cqxBuvVrsAs4Hq2`). Bàn giao cho hãng
+- shipment-agent: `get_shipment` (`ev_MOCK_9TEqAkN2MQwcpTf6pBrMwdNAEWF29Nq_`). Bàn giao cho hãng
   vận chuyển lúc 2017-05-04 11:36:47; ngày hẹn giao 2017-05-12; shipment ghi giao 2017-05-18
   18:30:02, còn order ghi giao 2017-05-17 09:30:02. **Hai nguồn lệch nhau.**
-- policy-agent: `get_policy("data_sources")` (`ev_MOCK_6kYPR7Xuq5-R4IiQyH6wulmbM5xHGx4d`): "Carrier
+- policy-agent: `get_policy("data_sources")` (`ev_MOCK_NSUldjLel_kjjtrmLkXMMpZhka02NiA8`): "Carrier
   tracking (shipment) is authoritative over the order record". Do đó chọn ngày của shipment và ghi
   `data_conflicts` = `delivery_date`, sources `[order, shipment]`, selected `shipment`,
   `CARRIER_TRACKING_AUTHORITATIVE`. Tiếp theo gọi `get_policy("late_delivery")`
-  (`ev_MOCK_uVJiXgScd_ECnsmjAa8HKrJZ8XUorQNr`) để lấy luật bồi thường và luật trách nhiệm.
+  (`ev_MOCK_EAUJEH7ZtqrQwINeEuP50QbvQC2_cj6T`) để lấy luật bồi thường và luật trách nhiệm.
 - Suy luận: giao ngày 18/05 so với hẹn 12/05 là trễ 6 ngày lịch (khách nói 11 ngày; số khách nói
   không được dùng). Bàn giao 04/05 muộn hơn hạn 26/04, nên theo policy lỗi thuộc **seller**.
 - Kết luận: `late_delivery_seller`, `action_required`, confidence 0,85 (hạ từ 0,92 vì có xung đột
@@ -169,8 +179,8 @@ compensation."
   tổng 109,71 BRL đúng bằng tổng đơn, nên payment-agent báo `SPLIT_CAPTURES_MATCH_TOTAL`. Refund
   `rf_f18a5320bea10016` 109,71 BRL ở trạng thái `failed` (`issuer_declined`), nhưng gắn với
   payment reference của **capture thẻ 7,32 BRL**. Ref đã trích: refunds
-  `ev_MOCK_WoTbuAg3q29--_ir6_NxILSFx1LSrxTm`, policy `refund_sla`
-  `ev_MOCK_PUm20hbsmKSYGxaVIZXNNf9zTB2eThak`.
+  `ev_MOCK_vyfBmJzzOzPKiMKY5zkxCuj8Z2ORrnxi`, policy `refund_sla`
+  `ev_MOCK_LP0TtNzwucqenuD54uh5KtbhzAsPjzMD`.
 - Kết luận: `refund_failed`, hoàn lại 109,71 BRL theo `refund_id`, bên chịu trách nhiệm
   `payment_provider`, confidence 0,92.
 - **Vì sao không chắc**: policy nói "re-issue the full refund amount", nên tôi hoàn 109,71 BRL.
@@ -192,7 +202,7 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
 |---|---|
 | Dữ liệu theo cấu trúc Olist, có tình huống được tiêm thêm | Refund, trừ trùng, thu thừa và xung đột nguồn là dữ liệu sinh "sạch": mỗi case đúng một vấn đề, số tiền khớp tới 0,01 BRL, và 100 case chia đều 9 case cho mỗi loại (`canceled_order_paid` 10). Luật so tổng capture với tổng đơn với sai số 0,01 BRL của tôi chạy đúng vì vậy. Với dữ liệu sàn thật (phí trả góp, hoàn một phần, làm tròn, nhiều vấn đề cùng lúc) thì luật này sẽ xếp nhầm nhiều đơn vào `payment_mismatch`. |
 | Lời khiếu nại sinh từ mẫu câu | 100 lời khách chỉ thuộc 18 mẫu câu tiếng Anh, nên bộ regex `INTENT_RULES` phân loại được 100/100 câu. Kết quả này không nói gì về câu thật: câu tiếng Việt hay tiếng Bồ Đào Nha, câu diễn đạt lại, câu nêu hai vấn đề hay câu ghi sai mã đơn sẽ rơi về nhánh `UNKNOWN`/`GENERIC_PAYMENT` và có thể bị hỏi sai câu hỏi. |
-| Gateway chạy local, lỗi tiêm ngẫu nhiên theo `--fault-rate` | Lỗi `503` độc lập từng lời gọi và độ trễ gần 0, nên 3 lần thử che được 97,9 % lời gọi lỗi ở `fault=0.2` và 100 % ở `fault=0.05`. Sự cố thật thường kéo dài liền (một dịch vụ chết vài phút); khi đó cả 3 lần thử trong vòng vài giây đều lỗi, số case hạ cấp sẽ lớn hơn nhiều so với 2/100 đo được. Con số "retry đủ tốt" trong báo cáo chỉ đúng với lỗi độc lập. |
+| Gateway chạy local, lỗi tiêm ngẫu nhiên theo `--fault-rate` | Lỗi `503` độc lập từng lời gọi và độ trễ gần 0. Với tối đa 3 lần thử, tỉ lệ request thành công là 418/420 = 99,52 % ở `fault=0.2` và 425/425 = 100 % ở `fault=0.05`. Sự cố thật thường kéo dài liền (một dịch vụ chết vài phút); khi đó cả 3 lần thử trong vòng vài giây đều có thể lỗi, nên không thể dùng kết quả 2/100 case hạ cấp này để dự báo mức hạ cấp khi dịch vụ mất kết nối kéo dài. |
 | Chấm bằng scorer so với đáp án có sẵn | Tôi không xem được điểm từng case (scorer giữ đáp án riêng). Tín hiệu duy nhất là phân bố 9 case/loại và việc soát tay. Các lựa chọn không có trong policy (bên chịu trách nhiệm cho `canceled_order_paid`/`unavailable_order_paid`, mã `cause_code`, `resolution_actions`) có thể lệch đáp án dù `primary_issue` đúng. Điểm cao cũng chỉ có nghĩa là khớp đáp án của bộ case, không có nghĩa khách hàng hài lòng. |
 
 ## 5. Ghi nhận hỗ trợ
@@ -206,6 +216,9 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
   được tải từ bản sao công khai trên Hugging Face (`aviahYadler/Olist_Ecommerce_Dataset`; hai bản
   sao khác cho kết quả giống hệt từng byte). `day24 build-world` xác nhận dữ liệu khớp mã băm của
   khoá học.
+- **AI rà soát sau khi hoàn thành**: Codex kiểm tra test, lint, điều kiện nộp; sửa xuống dòng
+  trong `workflow.py`, sửa cách diễn giải metric retry trong báo cáo, và chạy lại lượt `final`
+  cùng lệnh đóng gói, xác minh bài nộp.
 - **Tài liệu đã đọc**: `README.md`, `docs/GUIDE.md`, `docs/mock-server.md`, `docs/resilience.md`,
   `RUBRIC.md`, `RULES.md`, `SUBMISSION.md`, schema trong `contracts/`, mã `resilience.py`,
   `cli.py`, `fallback.py`, `verify.py`.

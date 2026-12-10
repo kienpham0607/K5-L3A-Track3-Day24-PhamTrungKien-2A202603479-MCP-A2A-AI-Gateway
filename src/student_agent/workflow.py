@@ -96,7 +96,8 @@ class CaseContext:
         if not outcome.ok or outcome.evidence is None:
             kind = str(outcome.error_kind or "unknown")
             self.trace.emit(case_id=self.cid, event_type="handoff", actor=agent,
-                            target="coordinator", decision_code=f"SOURCE_UNAVAILABLE_{tool.upper()}",
+                            target="coordinator",
+                            decision_code=f"SOURCE_UNAVAILABLE_{tool.upper()}",
                             tool_name=tool, attributes={"error_kind": kind})
             raise DegradedError(agent, tool, kind)
         evidence = Evidence(tool, outcome.evidence["evidence_ref"], outcome.evidence["data"])
@@ -138,7 +139,9 @@ async def order_agent(ctx: CaseContext, order_id: str) -> dict[str, Any]:
     return finding
 
 
-async def payment_agent(ctx: CaseContext, order_id: str, items_total: float | None) -> dict[str, Any]:
+async def payment_agent(
+    ctx: CaseContext, order_id: str, items_total: float | None
+) -> dict[str, Any]:
     ctx.assign("payment-agent", "CHECK_PAYMENTS")
     ev = await ctx.fetch("payment-agent", "get_payments", order_id=order_id)
     rows = sorted(ev.data.get("payments") or [], key=lambda p: p.get("payment_sequential", 0))
@@ -166,7 +169,10 @@ async def payment_agent(ctx: CaseContext, order_id: str, items_total: float | No
     elif len(captured) > 1:
         code = "SPLIT_CAPTURES_MATCH_TOTAL"
     else:
-        code = "SINGLE_CAPTURE_MATCHES_TOTAL" if finding["difference"] in (0, 0.0) else "CAPTURES_CHECKED"
+        code = (
+            "SINGLE_CAPTURE_MATCHES_TOTAL"
+            if finding["difference"] in (0, 0.0) else "CAPTURES_CHECKED"
+        )
     ctx.handoff("payment-agent", code, [ev.ref])
     return finding
 
@@ -217,8 +223,10 @@ async def refund_agent(ctx: CaseContext, order_id: str) -> dict[str, Any]:
     received_at = _time(ctx.case.get("received_at"))
     failed = [r for r in rows if r.get("status") == "failed"]
     pending = [r for r in rows if r.get("status") == "pending"]
-    within_sla = [r for r in pending
-                  if received_at and _time(r.get("expected_by")) and received_at <= _time(r["expected_by"])]
+    within_sla = [
+        r for r in pending
+        if received_at and _time(r.get("expected_by")) and received_at <= _time(r["expected_by"])
+    ]
     finding = {"evidence": ev, "refunds": rows, "failed": failed, "pending": pending,
                "pending_within_sla": within_sla}
     if failed:
@@ -286,7 +294,9 @@ def _conclude(out: dict[str, Any], issue: str, status: str, confidence: float, c
         "responsible_parties": [{"party_type": t, "party_id": i} for t, i in parties],
     }
     out["evidence_refs"] = list(dict.fromkeys(e.ref for e in refs))
-    refund_lines = [{"reason_code": r, "amount_brl": _money(a), "entity_id": e} for r, a, e in lines]
+    refund_lines = [
+        {"reason_code": r, "amount_brl": _money(a), "entity_id": e} for r, a, e in lines
+    ]
     out["financial_resolution"]["refund_lines"] = refund_lines
     out["financial_resolution"]["recommended_refund_brl"] = _money(
         sum(line["amount_brl"] for line in refund_lines))
@@ -308,7 +318,9 @@ async def _decide_payment(ctx: CaseContext, out: dict[str, Any], order: dict[str
         policy = await policy_agent(ctx, "payments", "duplicate_capture")
         dup_refs = {p["payment_reference"] for p in pay["duplicates"]}
         auths = {p["authorization_id"] for p in pay["duplicates"]}
-        involved = [p["payment_reference"] for p in pay["payments"] if p["authorization_id"] in auths]
+        involved = [
+            p["payment_reference"] for p in pay["payments"] if p["authorization_id"] in auths
+        ]
         out["affected_entities"]["payment_references"] = involved
         out["affected_entities"]["order_ids"] = [oid]
         return _conclude(
@@ -322,7 +334,9 @@ async def _decide_payment(ctx: CaseContext, out: dict[str, Any], order: dict[str
         policy = await policy_agent(ctx, "payments", "overcharge")
         target = max(pay["payments"], key=lambda p: p["payment_value"])
         out["affected_entities"]["order_ids"] = [oid]
-        out["affected_entities"]["payment_references"] = [p["payment_reference"] for p in pay["payments"]]
+        out["affected_entities"]["payment_references"] = [
+            p["payment_reference"] for p in pay["payments"]
+        ]
         _items_entities(out, order)
         return _conclude(
             out, "payment_mismatch", "action_required", CONF_HIGH, "CAPTURED_ABOVE_ORDER_TOTAL",
@@ -332,7 +346,9 @@ async def _decide_payment(ctx: CaseContext, out: dict[str, Any], order: dict[str
     if len(pay["payments"]) > 1 and abs(difference) <= MONEY_TOLERANCE:
         policy = await policy_agent(ctx, "payments", "split_payment")
         out["affected_entities"]["order_ids"] = [oid]
-        out["affected_entities"]["payment_references"] = [p["payment_reference"] for p in pay["payments"]]
+        out["affected_entities"]["payment_references"] = [
+            p["payment_reference"] for p in pay["payments"]
+        ]
         _items_entities(out, order)
         return _conclude(
             out, "valid_split_payment", "no_action", CONF_HIGH, "VALID_SPLIT_PAYMENT", [],
@@ -359,7 +375,9 @@ async def _decide_delivery(ctx: CaseContext, out: dict[str, Any], order: dict[st
     late_policy = await policy_agent(ctx, "late_delivery", "compensation")
     refs.append(late_policy)
     out["affected_entities"]["order_ids"] = [oid]
-    out["affected_entities"]["shipment_ids"] = [ship["shipment_id"]] if ship.get("shipment_id") else []
+    out["affected_entities"]["shipment_ids"] = (
+        [ship["shipment_id"]] if ship.get("shipment_id") else []
+    )
     _items_entities(out, order)
     if not ship["late"]:
         return _conclude(
@@ -391,7 +409,8 @@ async def _decide_not_paid_back(ctx: CaseContext, out: dict[str, Any], order: di
             r["payment_reference"] for r in refunds["failed"] if r.get("payment_reference")))
         return _conclude(
             out, "refund_failed", "action_required", CONF_HIGH,
-            f"REFUND_FAILED_{str(refunds['failed'][0].get('failure_reason') or 'PROVIDER').upper()}"[:80],
+            (f"REFUND_FAILED_"
+             f"{str(refunds['failed'][0].get('failure_reason') or 'PROVIDER').upper()}")[:80],
             [("payment_provider", None)], [refunds["evidence"], policy],
             [("REFUND_REISSUE", r["amount"], r["refund_id"]) for r in refunds["failed"]],
             ["REISSUE_REFUND", "NOTIFY_CUSTOMER"])
@@ -416,11 +435,14 @@ async def _decide_not_paid_back(ctx: CaseContext, out: dict[str, Any], order: di
     policy = await policy_agent(ctx, "refund", "canceled_or_unavailable_after_payment")
     entity_field = policy.data.get("refund_line_entity", "order_id")
     entity = oid if entity_field == "order_id" else None
-    out["affected_entities"]["payment_references"] = [p["payment_reference"] for p in pay["payments"]]
+    out["affected_entities"]["payment_references"] = [
+        p["payment_reference"] for p in pay["payments"]
+    ]
     if order["status"] == "unavailable":
         _items_entities(out, order)
         return _conclude(
-            out, "unavailable_order_paid", "action_required", CONF_HIGH, "ITEM_UNAVAILABLE_AFTER_PAYMENT",
+            out, "unavailable_order_paid", "action_required", CONF_HIGH,
+            "ITEM_UNAVAILABLE_AFTER_PAYMENT",
             [("platform", None)], [order["order"], order["items"], pay["evidence"], policy],
             [("UNAVAILABLE_ORDER_REFUND", pay["captured_total"], entity)],
             ["REFUND_FULL_CAPTURED_AMOUNT", "NOTIFY_CUSTOMER"])
@@ -487,7 +509,9 @@ async def coordinate(ctx: CaseContext) -> dict[str, Any]:
     # Captures match the order total and nothing else is wrong: the claim is not supported.
     policy = await policy_agent(ctx, "payments", "split_payment")
     out["affected_entities"]["order_ids"] = [oid]
-    out["affected_entities"]["payment_references"] = [p["payment_reference"] for p in pay["payments"]]
+    out["affected_entities"]["payment_references"] = [
+        p["payment_reference"] for p in pay["payments"]
+    ]
     _items_entities(out, order)
     return _conclude(out, "unsupported_claim", "no_action", CONF_HIGH, "CAPTURES_MATCH_ORDER_TOTAL",
                      [], [pay["evidence"], order["items"], policy], [],
